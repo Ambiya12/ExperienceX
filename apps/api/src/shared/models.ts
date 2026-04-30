@@ -2,7 +2,9 @@ export type UserRole = "client" | "admin";
 export type UserStatus = "active" | "suspended";
 export type AvailabilityExceptionType = "unavailable" | "extraAvailability";
 export type BookingStatus = "confirmed" | "cancelled";
-export type VideoSessionStatus = "pending" | "ready" | "ended";
+export type VideoProvider = "zoom";
+export type VideoSessionStatus = "pending" | "ready" | "cancelled" | "expired" | "failed";
+export type VideoRevocationStatus = "not_requested" | "pending" | "completed" | "failed";
 
 export interface UserRecord {
   id: string;
@@ -97,12 +99,17 @@ export interface BookingRecord {
 export interface VideoSessionRecord {
   id: string;
   bookingId: string;
-  provider: "zoom";
-  providerRoomId: string;
-  hostJoinUrl: string;
-  participantJoinUrl: string;
+  provider: VideoProvider;
+  providerMeetingId: string;
+  hostJoinUrl: string | null;
+  participantJoinUrl: string | null;
   status: VideoSessionStatus;
+  expiresAt: Date | null;
+  revokedAt: Date | null;
+  revocationStatus: VideoRevocationStatus;
+  lastError: string | null;
   createdAt: Date;
+  updatedAt: Date;
 }
 
 export interface AuditLogRecord {

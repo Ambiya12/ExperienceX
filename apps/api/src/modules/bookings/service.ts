@@ -5,7 +5,7 @@ import type { BookingRecord, UserRole } from "../../shared/models.js";
 import { store } from "../../shared/store.js";
 import { recordAuditEvent } from "../audit/service.js";
 import { getPractitioner, listBookingSlots } from "../availability/service.js";
-import { ensureVideoSessionForBooking } from "../video/service.js";
+import { expireVideoSessionForCancelledBooking, getVideoSessionForBooking, provisionVideoSessionForConfirmedBooking } from "../video/service.js";
 
 export function listBookingsForUser(input: { userId: string; role: UserRole }): BookingRecord[] {
   const bookings = Array.from(store.bookings.values())
@@ -25,6 +25,22 @@ export function getBookingByIdOrThrow(bookingId: string): BookingRecord {
   return booking;
 }
 
+export function getBookingVideoSummary(bookingId: string) {
+  const videoSession = getVideoSessionForBooking(bookingId);
+
+  if (!videoSession) {
+    return null;
+  }
+
+  return {
+    provider: videoSession.provider,
+    status: videoSession.status,
+    providerMeetingId: videoSession.providerMeetingId,
+    expiresAt: videoSession.expiresAt,
+    revocationStatus: videoSession.revocationStatus,
+  };
+}
+
 export function assertBookingAccess(input: { booking: BookingRecord; userId: string; role: UserRole }): void {
   if (input.role === "admin") {
     return;
@@ -42,7 +58,7 @@ export function createBooking(input: {
   timezone: string;
   reason?: string | undefined;
   actorUserId: string;
-}): { booking: BookingRecord; videoSessionId: string } {
+}): Promise<{ booking: BookingRecord; videoSessionId: string | null }> {
   const practitioner = getPractitioner(input.practitionerId);
 
   if (!practitioner.isAcceptingBookings) {
@@ -98,8 +114,6 @@ export function createBooking(input: {
 
   store.bookings.set(booking.id, booking);
 
-  const videoSession = ensureVideoSessionForBooking(booking);
-
   recordAuditEvent({
     actorUserId: input.actorUserId,
     action: "bookings.created",
@@ -108,18 +122,23 @@ export function createBooking(input: {
     metadata: { practitionerId: booking.practitionerId },
   });
 
-  return {
-    booking,
-    videoSessionId: videoSession.id,
-  };
+  return provisionVideoSessionForConfirmedBooking(booking)
+    .then((videoSession) => ({
+      booking,
+      videoSessionId: videoSession.id,
+    }))
+    .catch(() => ({
+      booking,
+      videoSessionId: null,
+    }));
 }
 
-export function cancelBooking(input: {
+export async function cancelBooking(input: {
   bookingId: string;
   actorUserId: string;
   actorRole: UserRole;
   reason?: string | undefined;
-}): BookingRecord {
+}): Promise<BookingRecord> {
   const booking = getBookingByIdOrThrow(input.bookingId);
   assertBookingAccess({ booking, userId: input.actorUserId, role: input.actorRole });
 
@@ -138,6 +157,8 @@ export function cancelBooking(input: {
     entityType: "booking",
     entityId: booking.id,
   });
+
+  await expireVideoSessionForCancelledBooking(booking);
 
   return booking;
 }

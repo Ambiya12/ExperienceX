@@ -54,21 +54,43 @@ export function serializeVideoSession(videoSession: {
   id: string;
   bookingId: string;
   provider: string;
-  providerRoomId: string;
-  hostJoinUrl: string;
-  participantJoinUrl: string;
+  providerMeetingId: string;
   status: string;
+  expiresAt: Date | null;
+  revokedAt: Date | null;
+  revocationStatus: string;
   createdAt: Date;
+  updatedAt: Date;
 }) {
   return {
     id: videoSession.id,
     bookingId: videoSession.bookingId,
     provider: videoSession.provider,
-    providerRoomId: videoSession.providerRoomId,
-    hostJoinUrl: videoSession.hostJoinUrl,
-    participantJoinUrl: videoSession.participantJoinUrl,
+    providerMeetingId: videoSession.providerMeetingId,
     status: videoSession.status,
+    expiresAt: videoSession.expiresAt?.toISOString() ?? null,
+    revokedAt: videoSession.revokedAt?.toISOString() ?? null,
+    revocationStatus: videoSession.revocationStatus,
     createdAt: videoSession.createdAt.toISOString(),
+    updatedAt: videoSession.updatedAt.toISOString(),
+  };
+}
+
+export function serializeVideoMeetingAccess(videoSession: {
+  provider: string;
+  status: string;
+  hostJoinUrl: string | null;
+  participantJoinUrl: string | null;
+  expiresAt: Date | null;
+  revocationStatus: string;
+}) {
+  return {
+    provider: videoSession.provider,
+    status: videoSession.status,
+    hostJoinUrl: videoSession.hostJoinUrl,
+    joinUrl: videoSession.participantJoinUrl,
+    expiresAt: videoSession.expiresAt?.toISOString() ?? null,
+    revocationStatus: videoSession.revocationStatus,
   };
 }
 

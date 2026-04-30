@@ -2,7 +2,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 
 import { serializeBooking } from "../../shared/http.js";
-import { cancelBooking, createBooking, getBookingByIdOrThrow, listBookingsForUser, assertBookingAccess } from "./service.js";
+import { cancelBooking, createBooking, getBookingByIdOrThrow, getBookingVideoSummary, listBookingsForUser, assertBookingAccess } from "./service.js";
 
 const createBookingSchema = z.object({
   practitionerId: z.string().uuid(),
@@ -25,7 +25,7 @@ export const bookingsRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/", { preHandler: [app.authenticate, app.verifyCsrf] }, async (request, reply) => {
     const payload = createBookingSchema.parse(request.body);
-    const result = createBooking({
+    const result = await createBooking({
       practitionerId: payload.practitionerId,
       startsAt: payload.startsAt,
       endsAt: payload.endsAt,
@@ -40,6 +40,7 @@ export const bookingsRoutes: FastifyPluginAsync = async (app) => {
       data: {
         booking: serializeBooking(result.booking),
         videoSessionId: result.videoSessionId,
+        meeting: getBookingVideoSummary(result.booking.id),
       },
     };
   });
@@ -50,14 +51,17 @@ export const bookingsRoutes: FastifyPluginAsync = async (app) => {
     assertBookingAccess({ booking, userId: request.currentUser!.id, role: request.currentUser!.role });
 
     return {
-      data: serializeBooking(booking),
+      data: {
+        ...serializeBooking(booking),
+        meeting: getBookingVideoSummary(booking.id),
+      },
     };
   });
 
   app.post("/:bookingId/cancel", { preHandler: [app.authenticate, app.verifyCsrf] }, async (request) => {
     const params = request.params as { bookingId: string };
     const payload = cancelBookingSchema.parse(request.body);
-    const booking = cancelBooking({
+    const booking = await cancelBooking({
       bookingId: params.bookingId,
       actorUserId: request.currentUser!.id,
       actorRole: request.currentUser!.role,
@@ -65,7 +69,10 @@ export const bookingsRoutes: FastifyPluginAsync = async (app) => {
     });
 
     return {
-      data: serializeBooking(booking),
+      data: {
+        ...serializeBooking(booking),
+        meeting: getBookingVideoSummary(booking.id),
+      },
     };
   });
 };
