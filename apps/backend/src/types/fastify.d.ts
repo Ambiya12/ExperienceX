@@ -1,6 +1,6 @@
 import type { FastifyReply, FastifyRequest, preHandlerAsyncHookHandler } from "fastify";
 
-import type { AuthenticatedUser, SessionRecord, UserRole } from "../shared/models.js";
+import type { AuthenticatedUser, SessionRecord, UserRole } from "../shared/models.ts";
 
 declare module "fastify" {
   interface FastifyRequest {
