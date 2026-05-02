@@ -8,6 +8,7 @@ const envSchema = z.object({
   HOST: z.string().default("0.0.0.0"),
   PORT: z.coerce.number().int().positive().default(3000),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace"]).default("info"),
+  DATABASE_URL: z.string().min(1),
   WEB_ORIGIN: z.string().url().default("http://localhost:5173"),
   VIDEO_PROVIDER: z.enum(["zoom"]).default("zoom"),
   ZOOM_BASE_URL: z.string().url().default("https://zoom.example.local"),

@@ -8,7 +8,7 @@ interface AppLayoutProps {
 
 export function AppLayout({ area }: AppLayoutProps) {
   const navigate = useNavigate();
-  const { session, logout, isLoggingOut } = useAuth();
+  const { session, logout, logoutAll, isLoggingOut } = useAuth();
 
   const navItems =
     area === "admin"
@@ -48,6 +48,7 @@ export function AppLayout({ area }: AppLayoutProps) {
         <div className="sidebar-footer panel panel-tight">
           <p className="meta-label">Signed in as</p>
           <p className="meta-value">{session?.user.email}</p>
+          <p className="page-copy page-copy-small">Timezone: {session?.user.timezone}</p>
           <button
             type="button"
             className="button button-secondary button-block"
@@ -58,6 +59,17 @@ export function AppLayout({ area }: AppLayoutProps) {
             disabled={isLoggingOut}
           >
             {isLoggingOut ? "Signing out..." : "Sign out"}
+          </button>
+          <button
+            type="button"
+            className="button button-secondary button-block"
+            onClick={async () => {
+              await logoutAll();
+              navigate("/login", { replace: true });
+            }}
+            disabled={isLoggingOut}
+          >
+            {isLoggingOut ? "Ending sessions..." : "Sign out all sessions"}
           </button>
         </div>
       </aside>

@@ -56,8 +56,8 @@ Use a small monorepo:
 ```text
 /
   apps/
-    web/
-    api/
+    frontend/
+    backend/
   packages/
     shared/
   docs/
@@ -292,8 +292,8 @@ Avoid building custom video infrastructure for MVP.
 ### Phase 1: Project Foundation
 
 - Initialize monorepo structure
-- Scaffold `apps/web` with React, Vite, and TypeScript
-- Scaffold `apps/api` with Fastify and TypeScript
+- Scaffold `apps/frontend` with React, Vite, and TypeScript
+- Scaffold `apps/backend` with Fastify and TypeScript
 - Add shared TypeScript config, linting, formatting, and environment validation
 - Set up PostgreSQL and Prisma
 - Add CI for lint, typecheck, test, and build

@@ -1,7 +1,7 @@
 export type UserRole = "client" | "admin";
 export type UserStatus = "active" | "suspended";
 export type AvailabilityExceptionType = "unavailable" | "extraAvailability";
-export type BookingStatus = "confirmed" | "cancelled";
+export type BookingStatus = "pending" | "confirmed" | "cancelled" | "completed" | "no_show" | "rescheduled";
 export type VideoProvider = "zoom";
 export type VideoSessionStatus = "pending" | "ready" | "cancelled" | "expired" | "failed";
 export type VideoRevocationStatus = "not_requested" | "pending" | "completed" | "failed";

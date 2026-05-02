@@ -43,8 +43,8 @@ Use a small monorepo with a single frontend app and a single API service.
 ```text
 /
   apps/
-    web/
-    api/
+    frontend/
+    backend/
   packages/
     shared/
   docs/
@@ -52,7 +52,7 @@ Use a small monorepo with a single frontend app and a single API service.
 
 ### Frontend
 
-`apps/web`
+`apps/frontend`
 
 - React + Vite + TypeScript
 - React Router for route structure
@@ -64,7 +64,7 @@ The frontend should be one app with role-based routing rather than separate clie
 
 ### Backend
 
-`apps/api`
+`apps/backend`
 
 The backend should expose a versioned JSON API under `/api/v1` and be split into modules with clear ownership.
 
@@ -562,7 +562,7 @@ Session storage options:
 ## Suggested Fastify Module Layout
 
 ```text
-apps/api/src/
+apps/backend/src/
   app.ts
   server.ts
   plugins/

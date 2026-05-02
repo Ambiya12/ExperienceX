@@ -79,7 +79,6 @@ export function serializeVideoSession(videoSession: {
 export function serializeVideoMeetingAccess(videoSession: {
   provider: string;
   status: string;
-  hostJoinUrl: string | null;
   participantJoinUrl: string | null;
   expiresAt: Date | null;
   revocationStatus: string;
@@ -87,7 +86,6 @@ export function serializeVideoMeetingAccess(videoSession: {
   return {
     provider: videoSession.provider,
     status: videoSession.status,
-    hostJoinUrl: videoSession.hostJoinUrl,
     joinUrl: videoSession.participantJoinUrl,
     expiresAt: videoSession.expiresAt?.toISOString() ?? null,
     revocationStatus: videoSession.revocationStatus,

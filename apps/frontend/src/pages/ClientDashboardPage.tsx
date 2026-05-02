@@ -1,22 +1,65 @@
+import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { EmptyState } from "../components/feedback/EmptyState";
 import { InlineError } from "../components/feedback/InlineError";
 import { PageSpinner } from "../components/feedback/PageSpinner";
 import { StatusBadge } from "../components/ui/StatusBadge";
+import { authApi } from "../features/auth/api";
 import { bookingsApi } from "../features/bookings/api";
 import { useAuth } from "../features/auth/AuthProvider";
+import { ApiError } from "../lib/api";
 import { formatDateTime } from "../lib/format";
 import { queryKeys } from "../lib/queryKeys";
 
 export function ClientDashboardPage() {
   const navigate = useNavigate();
-  const { session } = useAuth();
+  const queryClient = useQueryClient();
+  const { session, csrfToken } = useAuth();
+  const [activeBookingId, setActiveBookingId] = useState<string | null>(null);
+  const [profileForm, setProfileForm] = useState({
+    firstName: session?.user.firstName ?? "",
+    lastName: session?.user.lastName ?? "",
+    timezone: session?.user.timezone ?? "UTC",
+  });
+  const [profileFeedback, setProfileFeedback] = useState<string | null>(null);
 
   const bookingsQuery = useQuery({
     queryKey: queryKeys.bookingsMe,
     queryFn: bookingsApi.getMine,
+  });
+
+  const cancelBookingMutation = useMutation({
+    mutationFn: (bookingId: string) => bookingsApi.cancel(bookingId, undefined, csrfToken),
+    onSuccess: async (_, bookingId) => {
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.bookingsMe }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.booking(bookingId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.meetingAccess(bookingId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.adminBookings }),
+      ]);
+    },
+  });
+
+  const updateProfileMutation = useMutation({
+    mutationFn: () =>
+      authApi.updateProfile(
+        {
+          firstName: profileForm.firstName.trim() || null,
+          lastName: profileForm.lastName.trim() || null,
+          timezone: profileForm.timezone.trim(),
+        },
+        csrfToken,
+      ),
+    onSuccess: async (result) => {
+      setProfileFeedback("Profile updated.");
+      queryClient.setQueryData(queryKeys.session, { user: result.user });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.session });
+    },
+    onError: (error) => {
+      setProfileFeedback(error instanceof ApiError ? error.message : "Unable to update your profile right now.");
+    },
   });
 
   if (bookingsQuery.isLoading) {
@@ -30,6 +73,26 @@ export function ClientDashboardPage() {
   const bookings = bookingsQuery.data ?? [];
   const upcoming = bookings.filter((booking) => booking.status === "confirmed");
   const nextBooking = upcoming[0] ?? null;
+  const activeBooking = useMemo(
+    () => bookings.find((booking) => booking.id === activeBookingId) ?? nextBooking,
+    [activeBookingId, bookings, nextBooking],
+  );
+  const selectedBookingId = activeBooking?.id ?? "";
+
+  const meetingAccessQuery = useQuery({
+    queryKey: queryKeys.meetingAccess(selectedBookingId),
+    queryFn: () => bookingsApi.getMeetingAccess(selectedBookingId),
+    enabled: Boolean(selectedBookingId),
+    retry: false,
+  });
+
+  useEffect(() => {
+    setProfileForm({
+      firstName: session?.user.firstName ?? "",
+      lastName: session?.user.lastName ?? "",
+      timezone: session?.user.timezone ?? "UTC",
+    });
+  }, [session?.user.firstName, session?.user.lastName, session?.user.timezone]);
 
   return (
     <div className="stack-xl">
@@ -48,12 +111,12 @@ export function ClientDashboardPage() {
           <p className="meta-label">Next consultation</p>
           {nextBooking ? (
             <>
-              <h2 className="card-title">{formatDateTime(nextBooking.startsAt)}</h2>
+              <h2 className="card-title">{formatDateTime(nextBooking.startsAt, nextBooking.timezone)}</h2>
               <div className="cluster">
                 <StatusBadge tone="success">{nextBooking.status}</StatusBadge>
                 <span className="pill">Video consultation</span>
               </div>
-              <p className="page-copy page-copy-small">A secure join link will be ready on your confirmation page after booking.</p>
+              <p className="page-copy page-copy-small">Review meeting access and manage the booking from the details panel below.</p>
             </>
           ) : (
             <>
@@ -86,14 +149,25 @@ export function ClientDashboardPage() {
                 <article key={booking.id} className="list-card">
                   <div className="list-card__header">
                     <div>
-                      <h3 className="card-title">{formatDateTime(booking.startsAt)}</h3>
+                      <h3 className="card-title">{formatDateTime(booking.startsAt, booking.timezone)}</h3>
                       <p className="page-copy page-copy-small">Practitioner consultation</p>
                     </div>
                     <StatusBadge tone={booking.status === "confirmed" ? "success" : "muted"}>{booking.status}</StatusBadge>
                   </div>
                   <div className="cluster">
+                    <button type="button" className="button button-secondary" onClick={() => setActiveBookingId(booking.id)}>
+                      Show in panel
+                    </button>
                     <button type="button" className="button button-secondary" onClick={() => navigate(`/app/book/confirm/${booking.id}`)}>
                       View details
+                    </button>
+                    <button
+                      type="button"
+                      className="button button-secondary"
+                      onClick={() => void cancelBookingMutation.mutateAsync(booking.id)}
+                      disabled={cancelBookingMutation.isPending}
+                    >
+                      {cancelBookingMutation.isPending ? "Cancelling..." : "Cancel"}
                     </button>
                   </div>
                 </article>
@@ -107,7 +181,67 @@ export function ClientDashboardPage() {
             <p className="meta-label">Profile</p>
             <h2 className="section-title">Your account</h2>
             <p className="page-copy page-copy-small">{session?.user.email}</p>
-            <p className="page-copy page-copy-small">Timezone: {session?.user.timezone}</p>
+            <form
+              className="stack-sm"
+              onSubmit={(event) => {
+                event.preventDefault();
+                setProfileFeedback(null);
+                void updateProfileMutation.mutateAsync();
+              }}
+            >
+              <div className="form-grid">
+                <label className="field">
+                  <span className="field-label">First name</span>
+                  <input
+                    className="input"
+                    value={profileForm.firstName}
+                    onChange={(event) => setProfileForm((current) => ({ ...current, firstName: event.target.value }))}
+                  />
+                </label>
+                <label className="field">
+                  <span className="field-label">Last name</span>
+                  <input
+                    className="input"
+                    value={profileForm.lastName}
+                    onChange={(event) => setProfileForm((current) => ({ ...current, lastName: event.target.value }))}
+                  />
+                </label>
+              </div>
+              <label className="field">
+                <span className="field-label">Timezone</span>
+                <input
+                  className="input"
+                  value={profileForm.timezone}
+                  onChange={(event) => setProfileForm((current) => ({ ...current, timezone: event.target.value }))}
+                />
+              </label>
+              {profileFeedback ? <div className={`inline-feedback${updateProfileMutation.isError ? " inline-feedback-error" : ""}`}>{profileFeedback}</div> : null}
+              <button type="submit" className="button button-secondary" disabled={updateProfileMutation.isPending}>
+                {updateProfileMutation.isPending ? "Saving..." : "Save profile"}
+              </button>
+            </form>
+          </section>
+
+          <section className="panel stack-sm">
+            <p className="meta-label">Booking details</p>
+            <h2 className="section-title">Selected consultation</h2>
+            {activeBooking ? (
+              <>
+                <p className="page-copy page-copy-small">{formatDateTime(activeBooking.startsAt, activeBooking.timezone)}</p>
+                <p className="page-copy page-copy-small">Status: {activeBooking.status}</p>
+                {meetingAccessQuery.data?.joinUrl ? (
+                  <a className="button button-primary" href={meetingAccessQuery.data.joinUrl} target="_blank" rel="noreferrer">
+                    Open meeting link
+                  </a>
+                ) : meetingAccessQuery.isError ? (
+                  <p className="page-copy page-copy-small">Meeting access is not available for this booking yet.</p>
+                ) : (
+                  <p className="page-copy page-copy-small">Meeting access is not ready yet for this booking.</p>
+                )}
+              </>
+            ) : (
+              <p className="page-copy page-copy-small">Choose a booking to review meeting access and actions.</p>
+            )}
           </section>
 
           <section className="panel stack-sm">

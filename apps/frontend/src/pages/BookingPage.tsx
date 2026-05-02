@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { addDays, format, isToday, isTomorrow, startOfDay } from "date-fns";
+import { addDays, startOfDay } from "date-fns";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 
@@ -10,7 +10,7 @@ import { availabilityApi } from "../features/availability/api";
 import { bookingsApi } from "../features/bookings/api";
 import { StatusBadge } from "../components/ui/StatusBadge";
 import { useAuth } from "../features/auth/AuthProvider";
-import { formatDate, formatDateTime, formatTime } from "../lib/format";
+import { formatDateTime, formatTime, getDateKey, getRelativeDayLabel } from "../lib/format";
 import { ApiError } from "../lib/api";
 import { queryKeys } from "../lib/queryKeys";
 
@@ -25,25 +25,11 @@ function getBookingErrorMessage(error: unknown) {
     }
   }
 
-  if (error instanceof Error && error.message === "Select a slot before booking.") {
+  if (error instanceof Error && error.message === "Choose a time to continue.") {
     return "Choose a time to continue.";
   }
 
   return error instanceof Error ? error.message : "We could not confirm your booking right now.";
-}
-
-function getDayHeading(value: string) {
-  const date = new Date(value);
-
-  if (isToday(date)) {
-    return `Today, ${formatDate(value)}`;
-  }
-
-  if (isTomorrow(date)) {
-    return `Tomorrow, ${formatDate(value)}`;
-  }
-
-  return formatDate(value);
 }
 
 export function BookingPage() {
@@ -103,6 +89,17 @@ export function BookingPage() {
     },
   });
 
+  const practitioners = practitionersQuery.data ?? [];
+  const firstAvailablePractitioner = practitioners.find((practitioner) => practitioner.isAcceptingBookings) ?? practitioners[0];
+
+  useEffect(() => {
+    const firstPractitioner = firstAvailablePractitioner;
+
+    if (!selectedPractitionerId && firstPractitioner) {
+      setSelectedPractitionerId(firstPractitioner.id);
+    }
+  }, [firstAvailablePractitioner, selectedPractitionerId]);
+
   if (practitionersQuery.isLoading) {
     return <PageSpinner label="Loading availability..." />;
   }
@@ -111,22 +108,13 @@ export function BookingPage() {
     return <InlineError message="Unable to load practitioners." actionLabel="Retry" onAction={() => void practitionersQuery.refetch()} />;
   }
 
-  const practitioners = practitionersQuery.data ?? [];
-
-  useEffect(() => {
-    const firstPractitioner = practitioners[0];
-
-    if (!selectedPractitionerId && firstPractitioner) {
-      setSelectedPractitionerId(firstPractitioner.id);
-    }
-  }, [practitioners, selectedPractitionerId]);
-
   const slots = slotsQuery.data ?? [];
   const selectedPractitioner = practitioners.find((item) => item.id === practitionerId) ?? null;
-  const selectedSlotLabel = selectedSlot ? formatDateTime(selectedSlot.startsAt) : null;
-  const mobileCtaLabel = selectedSlot ? `Reserve ${formatTime(selectedSlot.startsAt)}` : "Select a time to continue";
+  const displayTimeZone = selectedPractitioner?.timezone ?? session?.user.timezone;
+  const selectedSlotLabel = selectedSlot ? formatDateTime(selectedSlot.startsAt, displayTimeZone) : null;
+  const mobileCtaLabel = selectedSlot ? `Reserve ${formatTime(selectedSlot.startsAt, displayTimeZone)}` : "Select a time to continue";
   const groupedSlots = slots.reduce<Record<string, typeof slots>>((groups, slot) => {
-    const key = format(new Date(slot.startsAt), "yyyy-MM-dd");
+    const key = getDateKey(slot.startsAt, selectedPractitioner?.timezone);
     const current = groups[key] ?? [];
     current.push(slot);
     groups[key] = current;
@@ -150,7 +138,7 @@ export function BookingPage() {
         <div className="panel panel-muted stack-sm booking-account-panel">
           <p className="meta-label">Booking as</p>
           <h2 className="card-title">{session?.user.email}</h2>
-          <p className="page-copy page-copy-small">Times shown in {session?.user.timezone}.</p>
+          <p className="page-copy page-copy-small">Times shown in {displayTimeZone ?? session?.user.timezone}.</p>
           <p className="page-copy page-copy-small">Your confirmed booking will appear in your dashboard immediately.</p>
         </div>
       </section>
@@ -172,17 +160,19 @@ export function BookingPage() {
                 type="button"
                 className={`selection-chip${practitionerId === practitioner.id ? " is-active" : ""}`}
                 aria-pressed={practitionerId === practitioner.id}
+                disabled={!practitioner.isAcceptingBookings}
                 onClick={() => {
                   setSelectedPractitionerId(practitioner.id);
                   setSelectedSlot(null);
                   setErrorMessage(null);
                 }}
-              >
-                <span className="selection-chip__title">{practitioner.displayName}</span>
-                <small>Consultation schedule</small>
-                <small>{practitioner.timezone}</small>
-              </button>
-            ))}
+                >
+                  <span className="selection-chip__title">{practitioner.displayName}</span>
+                  <small>Consultation schedule</small>
+                  <small>{practitioner.timezone}</small>
+                  {!practitioner.isAcceptingBookings ? <small>Bookings paused</small> : null}
+                </button>
+              ))}
           </div>
 
           <div className="section-header">
@@ -199,13 +189,20 @@ export function BookingPage() {
           ) : slotsQuery.isError ? (
             <InlineError message="Unable to load bookable slots." actionLabel="Retry" onAction={() => void slotsQuery.refetch()} />
           ) : Object.keys(groupedSlots).length === 0 ? (
-            <EmptyState title="No times available" description="There are no open consultation times in this range right now. Try another practitioner or check back shortly." />
+            <EmptyState
+              title={selectedPractitioner && !selectedPractitioner.isAcceptingBookings ? "Bookings are paused" : "No times available"}
+              description={
+                selectedPractitioner && !selectedPractitioner.isAcceptingBookings
+                  ? "This practitioner is not accepting new bookings right now. Choose another practitioner or check back later."
+                  : "There are no open consultation times in this range right now. Try another practitioner or check back shortly."
+              }
+            />
           ) : (
             <div className="stack-lg">
               {Object.entries(groupedSlots).map(([day, slots]) => (
                 <section key={day} className="stack-sm">
                   <div className="slot-day-header">
-                    <h3 className="subsection-title">{slots[0] ? getDayHeading(slots[0].startsAt) : day}</h3>
+                    <h3 className="subsection-title">{slots[0] ? getRelativeDayLabel(slots[0].startsAt, selectedPractitioner?.timezone) : day}</h3>
                     <p className="page-copy page-copy-small">{slots.length} available</p>
                   </div>
                   <div className="slot-grid">
@@ -223,7 +220,7 @@ export function BookingPage() {
                             setErrorMessage(null);
                           }}
                         >
-                          <span className="slot-button__time">{formatTime(slot.startsAt)}</span>
+                          <span className="slot-button__time">{formatTime(slot.startsAt, selectedPractitioner?.timezone)}</span>
                           <small>{slot.timezone}</small>
                           {isSelected ? <span className="slot-button__check">Selected</span> : null}
                         </button>

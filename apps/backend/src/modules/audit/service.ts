@@ -1,5 +1,7 @@
+import type { Prisma } from "@prisma/client";
+
 import type { AuditLogRecord } from "../../shared/models.js";
-import { store } from "../../shared/store.js";
+import { prisma } from "../../plugins/prisma.js";
 
 interface RecordAuditInput {
   actorUserId: string | null;
@@ -9,37 +11,73 @@ interface RecordAuditInput {
   metadata?: Record<string, unknown>;
 }
 
-export function recordAuditEvent(input: RecordAuditInput): AuditLogRecord {
-  const auditLog: AuditLogRecord = {
-    id: store.nextAuditId(),
-    actorUserId: input.actorUserId,
-    action: input.action,
-    entityType: input.entityType,
-    entityId: input.entityId,
-    metadata: input.metadata ?? {},
-    occurredAt: new Date(),
+function normalizeAuditLog(log: {
+  id: bigint | number;
+  actorUserId: string | null;
+  action: string;
+  entityType: string;
+  entityId: string | null;
+  metadata: Prisma.JsonValue;
+  occurredAt: Date;
+}): AuditLogRecord {
+  return {
+    id: typeof log.id === "bigint" ? Number(log.id) : log.id,
+    actorUserId: log.actorUserId,
+    action: log.action,
+    entityType: log.entityType,
+    entityId: log.entityId,
+    metadata: (log.metadata ?? {}) as Record<string, unknown>,
+    occurredAt: log.occurredAt,
   };
-
-  store.auditLogs.set(auditLog.id, auditLog);
-  return auditLog;
 }
 
-export function listAuditEvents(filters: { actorUserId?: string; entityType?: string; entityId?: string }): AuditLogRecord[] {
-  return Array.from(store.auditLogs.values())
-    .filter((event) => {
-      if (filters.actorUserId && event.actorUserId !== filters.actorUserId) {
-        return false;
-      }
+function isUuid(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
+}
 
-      if (filters.entityType && event.entityType !== filters.entityType) {
-        return false;
-      }
-
-      if (filters.entityId && event.entityId !== filters.entityId) {
-        return false;
-      }
-
-      return true;
+export function recordAuditEvent(input: RecordAuditInput): void {
+  void prisma.auditLog
+    .create({
+      data: {
+        actorUserId: input.actorUserId,
+        action: input.action,
+        entityType: input.entityType,
+        entityId: input.entityId,
+        metadata: (input.metadata ?? {}) as Prisma.InputJsonValue,
+      },
     })
-    .sort((left, right) => right.occurredAt.getTime() - left.occurredAt.getTime());
+    .catch(() => undefined);
+}
+
+export async function listAuditEvents(filters: {
+  actorUserId?: string;
+  entityType?: string;
+  entityId?: string;
+}): Promise<AuditLogRecord[]> {
+  if ((filters.actorUserId && !isUuid(filters.actorUserId)) || (filters.entityId && !isUuid(filters.entityId))) {
+    return [];
+  }
+
+  const where: Prisma.AuditLogWhereInput = {};
+
+  if (filters.actorUserId !== undefined) {
+    where.actorUserId = filters.actorUserId;
+  }
+
+  if (filters.entityType !== undefined) {
+    where.entityType = filters.entityType;
+  }
+
+  if (filters.entityId !== undefined) {
+    where.entityId = filters.entityId;
+  }
+
+  const auditLogs = await prisma.auditLog.findMany({
+    where,
+    orderBy: {
+      occurredAt: "desc",
+    },
+  });
+
+  return auditLogs.map(normalizeAuditLog);
 }

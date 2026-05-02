@@ -3,7 +3,7 @@ import { z } from "zod";
 
 import { badRequest } from "../../shared/errors.js";
 import { serializeUser } from "../../shared/http.js";
-import { store } from "../../shared/store.js";
+import { prisma } from "../../plugins/prisma.js";
 import { recordAuditEvent } from "../audit/service.js";
 
 const updateProfileSchema = z.object({
@@ -14,7 +14,11 @@ const updateProfileSchema = z.object({
 
 export const usersRoutes: FastifyPluginAsync = async (app) => {
   app.get("/me", { preHandler: [app.authenticate] }, async (request) => {
-    const user = store.users.get(request.currentUser!.id);
+    const user = await prisma.user.findUnique({
+      where: {
+        id: request.currentUser!.id,
+      },
+    });
 
     if (!user) {
       throw badRequest("User not found");
@@ -29,36 +33,37 @@ export const usersRoutes: FastifyPluginAsync = async (app) => {
 
   app.patch("/me", { preHandler: [app.authenticate, app.verifyCsrf] }, async (request) => {
     const payload = updateProfileSchema.parse(request.body);
-    const user = store.users.get(request.currentUser!.id);
+    const user = await prisma.user.findUnique({
+      where: {
+        id: request.currentUser!.id,
+      },
+    });
 
     if (!user) {
       throw badRequest("User not found");
     }
 
-    if (payload.firstName !== undefined) {
-      user.firstName = payload.firstName;
-    }
-
-    if (payload.lastName !== undefined) {
-      user.lastName = payload.lastName;
-    }
-
-    if (payload.timezone !== undefined) {
-      user.timezone = payload.timezone;
-    }
-
-    user.updatedAt = new Date();
+    const updatedUser = await prisma.user.update({
+      where: {
+        id: user.id,
+      },
+      data: {
+        firstName: payload.firstName !== undefined ? payload.firstName : user.firstName,
+        lastName: payload.lastName !== undefined ? payload.lastName : user.lastName,
+        timezone: payload.timezone !== undefined ? payload.timezone : user.timezone,
+      },
+    });
 
     recordAuditEvent({
-      actorUserId: user.id,
+      actorUserId: updatedUser.id,
       action: "users.profile_updated",
       entityType: "user",
-      entityId: user.id,
+      entityId: updatedUser.id,
     });
 
     return {
       data: {
-        user: serializeUser(user),
+        user: serializeUser(updatedUser),
       },
     };
   });

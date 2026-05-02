@@ -1,8 +1,9 @@
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 
+import { badRequest } from "../../shared/errors.js";
 import { serializeBooking } from "../../shared/http.js";
-import { cancelBooking, createBooking, getBookingByIdOrThrow, getBookingVideoSummary, listBookingsForUser, assertBookingAccess } from "./service.js";
+import { assertBookingAccess, cancelBooking, createBooking, getBookingByIdOrThrow, getBookingVideoSummary, listBookingsForUser } from "./service.js";
 
 const createBookingSchema = z.object({
   practitionerId: z.string().uuid(),
@@ -19,12 +20,18 @@ const cancelBookingSchema = z.object({
 export const bookingsRoutes: FastifyPluginAsync = async (app) => {
   app.get("/me", { preHandler: [app.authenticate] }, async (request) => {
     return {
-      data: listBookingsForUser({ userId: request.currentUser!.id, role: request.currentUser!.role }).map(serializeBooking),
+      data: (await listBookingsForUser({ userId: request.currentUser!.id, role: request.currentUser!.role })).map(serializeBooking),
     };
   });
 
   app.post("/", { preHandler: [app.authenticate, app.verifyCsrf] }, async (request, reply) => {
     const payload = createBookingSchema.parse(request.body);
+    const idempotencyKey = request.headers["idempotency-key"];
+
+    if (typeof idempotencyKey !== "string" || !idempotencyKey.trim()) {
+      throw badRequest("Idempotency-Key header is required");
+    }
+
     const result = await createBooking({
       practitionerId: payload.practitionerId,
       startsAt: payload.startsAt,
@@ -32,6 +39,7 @@ export const bookingsRoutes: FastifyPluginAsync = async (app) => {
       timezone: payload.timezone,
       reason: payload.reason,
       actorUserId: request.currentUser!.id,
+      idempotencyKey,
     });
 
     reply.code(201);
@@ -40,20 +48,20 @@ export const bookingsRoutes: FastifyPluginAsync = async (app) => {
       data: {
         booking: serializeBooking(result.booking),
         videoSessionId: result.videoSessionId,
-        meeting: getBookingVideoSummary(result.booking.id),
+        meeting: await getBookingVideoSummary(result.booking.id),
       },
     };
   });
 
   app.get("/:bookingId", { preHandler: [app.authenticate] }, async (request) => {
     const params = request.params as { bookingId: string };
-    const booking = getBookingByIdOrThrow(params.bookingId);
+    const booking = await getBookingByIdOrThrow(params.bookingId);
     assertBookingAccess({ booking, userId: request.currentUser!.id, role: request.currentUser!.role });
 
     return {
       data: {
         ...serializeBooking(booking),
-        meeting: getBookingVideoSummary(booking.id),
+        meeting: await getBookingVideoSummary(booking.id),
       },
     };
   });
@@ -71,7 +79,7 @@ export const bookingsRoutes: FastifyPluginAsync = async (app) => {
     return {
       data: {
         ...serializeBooking(booking),
-        meeting: getBookingVideoSummary(booking.id),
+        meeting: await getBookingVideoSummary(booking.id),
       },
     };
   });

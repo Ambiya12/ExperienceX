@@ -18,16 +18,22 @@ type RequestOptions = {
   method?: "GET" | "POST" | "PATCH" | "DELETE";
   body?: unknown;
   csrfToken?: string | null | undefined;
+  headers?: HeadersInit | undefined;
 };
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const headers = new Headers(options.headers);
+
+  headers.set("Content-Type", "application/json");
+
+  if (options.csrfToken) {
+    headers.set("X-CSRF-Token", options.csrfToken);
+  }
+
   const requestInit: RequestInit = {
     method: options.method ?? "GET",
     credentials: "include",
-    headers: {
-      "Content-Type": "application/json",
-      ...(options.csrfToken ? { "X-CSRF-Token": options.csrfToken } : {}),
-    },
+    headers,
   };
 
   if (options.body !== undefined) {
@@ -58,8 +64,11 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
 }
 
 export const api = {
-  get: <T>(path: string) => request<T>(path),
-  post: <T>(path: string, body?: unknown, csrfToken?: string | null) => request<T>(path, { method: "POST", body, csrfToken }),
-  patch: <T>(path: string, body: unknown, csrfToken?: string | null) => request<T>(path, { method: "PATCH", body, csrfToken }),
-  delete: <T>(path: string, csrfToken?: string | null) => request<T>(path, { method: "DELETE", csrfToken }),
+  get: <T>(path: string, headers?: HeadersInit | undefined) => request<T>(path, { headers }),
+  post: <T>(path: string, body?: unknown, csrfToken?: string | null, headers?: HeadersInit | undefined) =>
+    request<T>(path, { method: "POST", body, csrfToken, headers }),
+  patch: <T>(path: string, body: unknown, csrfToken?: string | null, headers?: HeadersInit | undefined) =>
+    request<T>(path, { method: "PATCH", body, csrfToken, headers }),
+  delete: <T>(path: string, csrfToken?: string | null, headers?: HeadersInit | undefined) =>
+    request<T>(path, { method: "DELETE", csrfToken, headers }),
 };

@@ -476,6 +476,11 @@ a {
   color: var(--text-muted);
 }
 
+.selection-chip:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
 .slot-button.is-active,
 .selection-chip.is-active,
 .segmented-control__item.is-active {
@@ -643,6 +648,11 @@ a {
   background: rgba(47, 125, 74, 0.12);
   color: var(--success);
   font-weight: 700;
+}
+
+.confirmation-mark.is-warning {
+  background: rgba(165, 106, 24, 0.12);
+  color: var(--warning);
 }
 
 .sticky-summary {

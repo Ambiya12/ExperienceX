@@ -1,15 +1,19 @@
 import type { FastifyPluginAsync } from "fastify";
 
 import { forbidden, notFound } from "../../shared/errors.js";
+import { prisma } from "../../plugins/prisma.js";
 import { serializeVideoMeetingAccess, serializeVideoSession } from "../../shared/http.js";
-import { store } from "../../shared/store.js";
-import { getVideoSession } from "./service.js";
+import { getVideoSession, getVideoSessionForBooking } from "./service.js";
 
 export const videoRoutes: FastifyPluginAsync = async (app) => {
   app.get("/:videoSessionId", { preHandler: [app.authenticate] }, async (request) => {
     const params = request.params as { videoSessionId: string };
-    const videoSession = getVideoSession(params.videoSessionId);
-    const booking = store.bookings.get(videoSession.bookingId);
+    const videoSession = await getVideoSession(params.videoSessionId);
+    const booking = await prisma.booking.findUnique({
+      where: {
+        id: videoSession.bookingId,
+      },
+    });
 
     if (!booking) {
       throw notFound("Booking not found for video session");
@@ -29,7 +33,11 @@ export const videoRoutes: FastifyPluginAsync = async (app) => {
 
   app.get("/booking/:bookingId/access", { preHandler: [app.authenticate] }, async (request) => {
     const params = request.params as { bookingId: string };
-    const booking = store.bookings.get(params.bookingId);
+    const booking = await prisma.booking.findUnique({
+      where: {
+        id: params.bookingId,
+      },
+    });
 
     if (!booking) {
       throw notFound("Booking not found");
@@ -42,15 +50,9 @@ export const videoRoutes: FastifyPluginAsync = async (app) => {
       throw forbidden();
     }
 
-    const videoSessionId = store.videoSessionIdsByBookingId.get(params.bookingId);
+    const videoSession = await getVideoSessionForBooking(params.bookingId);
 
-    if (!videoSessionId) {
-      throw notFound("Meeting access is not available for this booking");
-    }
-
-    const videoSession = getVideoSession(videoSessionId);
-
-    if (videoSession.status !== "ready" || videoSession.revocationStatus === "completed") {
+    if (!videoSession || videoSession.status !== "ready" || videoSession.revocationStatus === "completed") {
       throw notFound("Meeting access is not available for this booking");
     }
 

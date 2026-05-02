@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
 
+import { Prisma } from "@prisma/client";
+import type { PrismaClient } from "@prisma/client";
+
 import { env } from "../../config/env.js";
 import { badRequest, notFound } from "../../shared/errors.js";
 import type { BookingRecord, VideoProvider, VideoSessionRecord } from "../../shared/models.js";
-import { store } from "../../shared/store.js";
+import { prisma } from "../../plugins/prisma.js";
 import { recordAuditEvent } from "../audit/service.js";
 
 interface CreateMeetingInput {
@@ -24,6 +27,8 @@ interface VideoProviderAdapter {
   createMeeting(input: CreateMeetingInput): Promise<ProviderMeeting>;
   revokeMeeting(input: { providerMeetingId: string }): Promise<void>;
 }
+
+type DbClient = Pick<PrismaClient, "videoSession" | "booking">;
 
 class ZoomVideoProvider implements VideoProviderAdapter {
   public readonly provider: VideoProvider = "zoom";
@@ -47,46 +52,108 @@ class ZoomVideoProvider implements VideoProviderAdapter {
 
 const providerAdapter: VideoProviderAdapter = new ZoomVideoProvider();
 
-function getVideoSessionByBookingId(bookingId: string): VideoSessionRecord | null {
-  const existingId = store.videoSessionIdsByBookingId.get(bookingId);
-
-  if (!existingId) {
-    return null;
-  }
-
-  return store.videoSessions.get(existingId) ?? null;
+function getDbClient(client?: DbClient): DbClient {
+  return client ?? prisma;
 }
 
-export async function provisionVideoSessionForConfirmedBooking(booking: BookingRecord): Promise<VideoSessionRecord> {
+function toVideoSessionRecord(videoSession: {
+  id: string;
+  bookingId: string;
+  provider: VideoSessionRecord["provider"];
+  providerMeetingId: string;
+  hostJoinUrl: string | null;
+  participantJoinUrl: string | null;
+  status: VideoSessionRecord["status"];
+  expiresAt: Date | null;
+  revokedAt: Date | null;
+  revocationStatus: VideoSessionRecord["revocationStatus"];
+  lastError: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}): VideoSessionRecord {
+  return {
+    id: videoSession.id,
+    bookingId: videoSession.bookingId,
+    provider: videoSession.provider,
+    providerMeetingId: videoSession.providerMeetingId,
+    hostJoinUrl: videoSession.hostJoinUrl,
+    participantJoinUrl: videoSession.participantJoinUrl,
+    status: videoSession.status,
+    expiresAt: videoSession.expiresAt,
+    revokedAt: videoSession.revokedAt,
+    revocationStatus: videoSession.revocationStatus,
+    lastError: videoSession.lastError,
+    createdAt: videoSession.createdAt,
+    updatedAt: videoSession.updatedAt,
+  };
+}
+
+async function getVideoSessionByBookingId(bookingId: string, client?: DbClient): Promise<VideoSessionRecord | null> {
+  const videoSession = await getDbClient(client).videoSession.findUnique({
+    where: {
+      bookingId,
+    },
+  });
+
+  return videoSession ? toVideoSessionRecord(videoSession) : null;
+}
+
+function isUniqueConstraintError(error: unknown): boolean {
+  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002";
+}
+
+function isMissingRecordError(error: unknown): boolean {
+  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2025";
+}
+
+export async function provisionVideoSessionForConfirmedBooking(booking: BookingRecord, client?: DbClient): Promise<VideoSessionRecord> {
   if (booking.status !== "confirmed") {
     throw badRequest("Video sessions can only be created for confirmed bookings");
   }
 
-  const existing = getVideoSessionByBookingId(booking.id);
+  const db = getDbClient(client);
+  const existing = await getVideoSessionByBookingId(booking.id, db);
 
-  if (existing && existing.status !== "cancelled" && existing.status !== "expired") {
+  if (existing && existing.status !== "cancelled" && existing.status !== "expired" && existing.revocationStatus !== "completed") {
     return existing;
   }
 
   const now = new Date();
-  const videoSession: VideoSessionRecord = {
-    id: existing?.id ?? randomUUID(),
-    bookingId: booking.id,
-    provider: providerAdapter.provider,
-    providerMeetingId: existing?.providerMeetingId ?? "pending",
-    hostJoinUrl: null,
-    participantJoinUrl: null,
-    status: "pending",
-    expiresAt: null,
-    revokedAt: null,
-    revocationStatus: "not_requested",
-    lastError: null,
-    createdAt: existing?.createdAt ?? now,
-    updatedAt: now,
-  };
+  let videoSession = existing;
 
-  store.videoSessions.set(videoSession.id, videoSession);
-  store.videoSessionIdsByBookingId.set(booking.id, videoSession.id);
+  if (!videoSession) {
+    try {
+      const createdVideoSession = await db.videoSession.create({
+        data: {
+          bookingId: booking.id,
+          provider: providerAdapter.provider,
+          providerMeetingId: `pending_${randomUUID()}`,
+          status: "pending",
+          revocationStatus: "not_requested",
+          createdAt: now,
+          updatedAt: now,
+        },
+      });
+
+      videoSession = toVideoSessionRecord(createdVideoSession);
+    } catch (error) {
+      if (!isUniqueConstraintError(error)) {
+        throw error;
+      }
+
+      const concurrentVideoSession = await getVideoSessionByBookingId(booking.id, db);
+
+      if (!concurrentVideoSession) {
+        throw error;
+      }
+
+      videoSession = concurrentVideoSession;
+    }
+  }
+
+  if (videoSession.status === "ready") {
+    return videoSession;
+  }
 
   try {
     const remoteMeeting = await providerAdapter.createMeeting({
@@ -95,49 +162,68 @@ export async function provisionVideoSessionForConfirmedBooking(booking: BookingR
       endsAt: booking.endsAt,
     });
 
-    videoSession.providerMeetingId = remoteMeeting.providerMeetingId;
-    videoSession.hostJoinUrl = remoteMeeting.hostJoinUrl;
-    videoSession.participantJoinUrl = remoteMeeting.participantJoinUrl;
-    videoSession.status = "ready";
-    videoSession.expiresAt = remoteMeeting.expiresAt;
-    videoSession.lastError = null;
-    videoSession.updatedAt = new Date();
+    const updatedVideoSession = await db.videoSession.update({
+      where: {
+        id: videoSession.id,
+      },
+      data: {
+        providerMeetingId: remoteMeeting.providerMeetingId,
+        hostJoinUrl: remoteMeeting.hostJoinUrl,
+        participantJoinUrl: remoteMeeting.participantJoinUrl,
+        status: "ready",
+        expiresAt: remoteMeeting.expiresAt,
+        revokedAt: null,
+        revocationStatus: "not_requested",
+        lastError: null,
+        updatedAt: new Date(),
+      },
+    });
 
     recordAuditEvent({
       actorUserId: booking.bookedByUserId,
       action: "video.session_created",
       entityType: "video_session",
-      entityId: videoSession.id,
+      entityId: updatedVideoSession.id,
       metadata: {
         bookingId: booking.id,
-        provider: videoSession.provider,
-        providerMeetingId: videoSession.providerMeetingId,
+        provider: updatedVideoSession.provider,
+        providerMeetingId: updatedVideoSession.providerMeetingId,
       },
     });
 
-    return videoSession;
+    return toVideoSessionRecord(updatedVideoSession);
   } catch (error) {
-    videoSession.status = "failed";
-    videoSession.lastError = error instanceof Error ? error.message : "Video provider error";
-    videoSession.updatedAt = new Date();
+    if (!isMissingRecordError(error)) {
+      await db.videoSession.update({
+        where: {
+          id: videoSession.id,
+        },
+        data: {
+          status: "failed",
+          lastError: error instanceof Error ? error.message : "Video provider error",
+          updatedAt: new Date(),
+        },
+      });
 
-    recordAuditEvent({
-      actorUserId: booking.bookedByUserId,
-      action: "video.session_creation_failed",
-      entityType: "video_session",
-      entityId: videoSession.id,
-      metadata: {
-        bookingId: booking.id,
-        provider: videoSession.provider,
-      },
-    });
+      recordAuditEvent({
+        actorUserId: booking.bookedByUserId,
+        action: "video.session_creation_failed",
+        entityType: "video_session",
+        entityId: videoSession.id,
+        metadata: {
+          bookingId: booking.id,
+          provider: providerAdapter.provider,
+        },
+      });
+    }
 
     throw error;
   }
 }
 
-export async function expireVideoSessionForCancelledBooking(booking: BookingRecord): Promise<VideoSessionRecord | null> {
-  const videoSession = getVideoSessionByBookingId(booking.id);
+export async function expireVideoSessionForCancelledBooking(booking: BookingRecord, client?: DbClient): Promise<VideoSessionRecord | null> {
+  const db = getDbClient(client);
+  const videoSession = await getVideoSessionByBookingId(booking.id, db);
 
   if (!videoSession) {
     return null;
@@ -147,70 +233,95 @@ export async function expireVideoSessionForCancelledBooking(booking: BookingReco
     return videoSession;
   }
 
-  videoSession.revocationStatus = "pending";
-  videoSession.updatedAt = new Date();
+  await db.videoSession.update({
+    where: {
+      id: videoSession.id,
+    },
+    data: {
+      revocationStatus: "pending",
+      updatedAt: new Date(),
+    },
+  });
 
   try {
-    if (videoSession.providerMeetingId !== "pending") {
+    if (videoSession.providerMeetingId && !videoSession.providerMeetingId.startsWith("pending_")) {
       await providerAdapter.revokeMeeting({ providerMeetingId: videoSession.providerMeetingId });
     }
 
-    videoSession.status = "cancelled";
-    videoSession.revocationStatus = "completed";
-    videoSession.revokedAt = new Date();
-    videoSession.expiresAt = new Date();
-    videoSession.hostJoinUrl = null;
-    videoSession.participantJoinUrl = null;
-    videoSession.lastError = null;
-    videoSession.updatedAt = new Date();
+    const cancelledVideoSession = await db.videoSession.update({
+      where: {
+        id: videoSession.id,
+      },
+      data: {
+        status: "cancelled",
+        revocationStatus: "completed",
+        revokedAt: new Date(),
+        expiresAt: new Date(),
+        hostJoinUrl: null,
+        participantJoinUrl: null,
+        lastError: null,
+        updatedAt: new Date(),
+      },
+    });
 
     recordAuditEvent({
       actorUserId: booking.bookedByUserId,
       action: "video.session_revoked",
       entityType: "video_session",
-      entityId: videoSession.id,
+      entityId: cancelledVideoSession.id,
       metadata: {
         bookingId: booking.id,
         providerMeetingId: videoSession.providerMeetingId,
       },
     });
 
-    return videoSession;
+    return toVideoSessionRecord(cancelledVideoSession);
   } catch (error) {
-    videoSession.revocationStatus = "failed";
-    videoSession.status = "expired";
-    videoSession.revokedAt = new Date();
-    videoSession.expiresAt = new Date();
-    videoSession.hostJoinUrl = null;
-    videoSession.participantJoinUrl = null;
-    videoSession.lastError = error instanceof Error ? error.message : "Video revocation failed";
-    videoSession.updatedAt = new Date();
+    const failedVideoSession = await db.videoSession.update({
+      where: {
+        id: videoSession.id,
+      },
+      data: {
+        revocationStatus: "failed",
+        status: "expired",
+        revokedAt: new Date(),
+        expiresAt: new Date(),
+        hostJoinUrl: null,
+        participantJoinUrl: null,
+        lastError: error instanceof Error ? error.message : "Video revocation failed",
+        updatedAt: new Date(),
+      },
+    });
 
     recordAuditEvent({
       actorUserId: booking.bookedByUserId,
       action: "video.session_revocation_failed",
       entityType: "video_session",
-      entityId: videoSession.id,
+      entityId: failedVideoSession.id,
       metadata: {
         bookingId: booking.id,
         providerMeetingId: videoSession.providerMeetingId,
       },
     });
 
-    return videoSession;
+    return toVideoSessionRecord(failedVideoSession);
   }
 }
 
-export function getVideoSession(videoSessionId: string): VideoSessionRecord {
-  const videoSession = store.videoSessions.get(videoSessionId);
+export async function getVideoSession(videoSessionId: string): Promise<VideoSessionRecord> {
+  const videoSession = await prisma.videoSession.findUnique({
+    where: {
+      id: videoSessionId,
+    },
+  });
 
   if (!videoSession) {
     throw notFound("Video session not found");
   }
 
-  return videoSession;
+  return toVideoSessionRecord(videoSession);
 }
 
-export function getVideoSessionForBooking(bookingId: string): VideoSessionRecord | null {
+export async function getVideoSessionForBooking(bookingId: string): Promise<VideoSessionRecord | null> {
   return getVideoSessionByBookingId(bookingId);
 }

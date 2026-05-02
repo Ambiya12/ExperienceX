@@ -85,7 +85,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     async (request, reply) => {
       const payload = signupSchema.parse(request.body);
       const user = await signup(payload);
-      const { token } = createSession({
+      const { token } = await createSession({
         userId: user.id,
         ip: request.ip,
         userAgent: request.headers["user-agent"],
@@ -118,7 +118,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     async (request, reply) => {
       const payload = loginSchema.parse(request.body);
       const user = await login(payload);
-      const { token } = createSession({
+      const { token } = await createSession({
         userId: user.id,
         ip: request.ip,
         userAgent: request.headers["user-agent"],
@@ -138,7 +138,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
   );
 
   app.get("/session", { preHandler: [app.authenticate] }, async (request, reply) => {
-    const user = getUserForSession(request.currentUser!.id);
+    const user = await getUserForSession(request.currentUser!.id);
 
     reply.header("Cache-Control", "no-store");
 
@@ -150,7 +150,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
   });
 
   app.post("/logout", { preHandler: [app.authenticate, app.verifyCsrf] }, async (request, reply) => {
-    revokeSession(request.currentSession!.id, request.currentUser!.id);
+    await revokeSession(request.currentSession!.id, request.currentUser!.id);
     reply.clearCookie(env.SESSION_COOKIE_NAME, { path: "/" });
     reply.clearCookie(env.CSRF_COOKIE_NAME, { path: "/" });
     reply.code(204);
@@ -158,7 +158,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
   });
 
   app.post("/logout-all", { preHandler: [app.authenticate, app.verifyCsrf] }, async (request, reply) => {
-    revokeAllSessionsForUser(request.currentUser!.id, request.currentUser!.id);
+    await revokeAllSessionsForUser(request.currentUser!.id, request.currentUser!.id);
     reply.clearCookie(env.SESSION_COOKIE_NAME, { path: "/" });
     reply.clearCookie(env.CSRF_COOKIE_NAME, { path: "/" });
     reply.code(204);
@@ -177,7 +177,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     },
     async (request) => {
       const payload = passwordResetRequestSchema.parse(request.body);
-      const result = createPasswordResetToken({
+      const result = await createPasswordResetToken({
         email: payload.email,
         ip: request.ip,
         userAgent: request.headers["user-agent"],

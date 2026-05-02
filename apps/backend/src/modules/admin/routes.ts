@@ -1,14 +1,13 @@
-import { randomUUID } from "node:crypto";
-
 import type { FastifyPluginAsync } from "fastify";
 import { z } from "zod";
 
 import { badRequest, notFound } from "../../shared/errors.js";
+import { prisma } from "../../plugins/prisma.js";
 import { serializeBooking } from "../../shared/http.js";
-import type { AvailabilityExceptionRecord, AvailabilityRuleRecord } from "../../shared/models.js";
-import { store } from "../../shared/store.js";
 import { recordAuditEvent } from "../audit/service.js";
-import { getBookingByIdOrThrow } from "../bookings/service.js";
+import { cancelBooking, getBookingByIdOrThrow, listBookingsForUser } from "../bookings/service.js";
+import { getPractitioner, listAvailabilityExceptions, listAvailabilityRules } from "../availability/service.js";
+import { provisionVideoSessionForConfirmedBooking } from "../video/service.js";
 
 const availabilityRuleSchema = z.object({
   practitionerId: z.string().uuid(),
@@ -38,38 +37,30 @@ const adminUpdateBookingSchema = z.object({
 export const adminRoutes: FastifyPluginAsync = async (app) => {
   app.get("/availability-rules", { preHandler: [app.requireRole("admin")] }, async (request) => {
     const query = request.query as { practitionerId?: string };
-    const rules = Array.from(store.availabilityRules.values()).filter((rule) =>
-      query.practitionerId ? rule.practitionerId === query.practitionerId : true,
-    );
 
     return {
-      data: rules,
+      data: await listAvailabilityRules(query.practitionerId),
     };
   });
 
   app.post("/availability-rules", { preHandler: [app.requireRole("admin"), app.verifyCsrf] }, async (request, reply) => {
     const payload = availabilityRuleSchema.parse(request.body);
-    const practitioner = store.practitioners.get(payload.practitionerId);
+    await getPractitioner(payload.practitionerId);
 
-    if (!practitioner) {
-      throw notFound("Practitioner not found");
-    }
+    const rule = await prisma.availabilityRule.create({
+      data: {
+        practitionerId: payload.practitionerId,
+        timezone: payload.timezone,
+        dayOfWeek: payload.dayOfWeek,
+        startLocal: payload.startLocal,
+        endLocal: payload.endLocal,
+        effectiveFrom: new Date(`${payload.effectiveFrom}T00:00:00.000Z`),
+        effectiveTo: payload.effectiveTo ? new Date(`${payload.effectiveTo}T00:00:00.000Z`) : null,
+        slotGranularityMins: payload.slotGranularityMins,
+        isActive: payload.isActive ?? true,
+      },
+    });
 
-    const rule: AvailabilityRuleRecord = {
-      id: randomUUID(),
-      practitionerId: payload.practitionerId,
-      timezone: payload.timezone,
-      dayOfWeek: payload.dayOfWeek,
-      startLocal: payload.startLocal,
-      endLocal: payload.endLocal,
-      effectiveFrom: payload.effectiveFrom,
-      effectiveTo: payload.effectiveTo ?? null,
-      slotGranularityMins: payload.slotGranularityMins,
-      isActive: payload.isActive ?? true,
-      createdAt: new Date(),
-    };
-
-    store.availabilityRules.set(rule.id, rule);
     recordAuditEvent({
       actorUserId: request.currentUser!.id,
       action: "admin.availability_rule_created",
@@ -80,20 +71,93 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
     reply.code(201);
 
     return {
-      data: rule,
+      data: {
+        id: rule.id,
+        practitionerId: rule.practitionerId,
+        timezone: rule.timezone,
+        dayOfWeek: rule.dayOfWeek,
+        startLocal: rule.startLocal,
+        endLocal: rule.endLocal,
+        effectiveFrom: rule.effectiveFrom.toISOString().slice(0, 10),
+        effectiveTo: rule.effectiveTo?.toISOString().slice(0, 10) ?? null,
+        slotGranularityMins: rule.slotGranularityMins,
+        isActive: rule.isActive,
+        createdAt: rule.createdAt.toISOString(),
+      },
     };
   });
 
   app.patch("/availability-rules/:ruleId", { preHandler: [app.requireRole("admin"), app.verifyCsrf] }, async (request) => {
     const params = request.params as { ruleId: string };
     const payload = availabilityRuleSchema.partial().parse(request.body);
-    const rule = store.availabilityRules.get(params.ruleId);
+    const existingRule = await prisma.availabilityRule.findUnique({
+      where: {
+        id: params.ruleId,
+      },
+    });
 
-    if (!rule) {
+    if (!existingRule) {
       throw notFound("Availability rule not found");
     }
 
-    Object.assign(rule, payload);
+    if (payload.practitionerId) {
+      await getPractitioner(payload.practitionerId);
+    }
+
+    const ruleUpdateData: {
+      practitionerId?: string;
+      timezone?: string;
+      dayOfWeek?: number;
+      startLocal?: string;
+      endLocal?: string;
+      effectiveFrom?: Date;
+      effectiveTo?: Date | null;
+      slotGranularityMins?: number;
+      isActive?: boolean;
+    } = {};
+
+    if (payload.practitionerId !== undefined) {
+      ruleUpdateData.practitionerId = payload.practitionerId;
+    }
+
+    if (payload.timezone !== undefined) {
+      ruleUpdateData.timezone = payload.timezone;
+    }
+
+    if (payload.dayOfWeek !== undefined) {
+      ruleUpdateData.dayOfWeek = payload.dayOfWeek;
+    }
+
+    if (payload.startLocal !== undefined) {
+      ruleUpdateData.startLocal = payload.startLocal;
+    }
+
+    if (payload.endLocal !== undefined) {
+      ruleUpdateData.endLocal = payload.endLocal;
+    }
+
+    if (payload.effectiveFrom !== undefined) {
+      ruleUpdateData.effectiveFrom = new Date(`${payload.effectiveFrom}T00:00:00.000Z`);
+    }
+
+    if (payload.effectiveTo !== undefined) {
+      ruleUpdateData.effectiveTo = payload.effectiveTo ? new Date(`${payload.effectiveTo}T00:00:00.000Z`) : null;
+    }
+
+    if (payload.slotGranularityMins !== undefined) {
+      ruleUpdateData.slotGranularityMins = payload.slotGranularityMins;
+    }
+
+    if (payload.isActive !== undefined) {
+      ruleUpdateData.isActive = payload.isActive;
+    }
+
+    const rule = await prisma.availabilityRule.update({
+      where: {
+        id: params.ruleId,
+      },
+      data: ruleUpdateData,
+    });
 
     recordAuditEvent({
       actorUserId: request.currentUser!.id,
@@ -103,19 +167,40 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
     });
 
     return {
-      data: rule,
+      data: {
+        id: rule.id,
+        practitionerId: rule.practitionerId,
+        timezone: rule.timezone,
+        dayOfWeek: rule.dayOfWeek,
+        startLocal: rule.startLocal,
+        endLocal: rule.endLocal,
+        effectiveFrom: rule.effectiveFrom.toISOString().slice(0, 10),
+        effectiveTo: rule.effectiveTo?.toISOString().slice(0, 10) ?? null,
+        slotGranularityMins: rule.slotGranularityMins,
+        isActive: rule.isActive,
+        createdAt: rule.createdAt.toISOString(),
+      },
     };
   });
 
   app.delete("/availability-rules/:ruleId", { preHandler: [app.requireRole("admin"), app.verifyCsrf] }, async (request, reply) => {
     const params = request.params as { ruleId: string };
-    const removed = store.availabilityRules.get(params.ruleId);
+    const removed = await prisma.availabilityRule.findUnique({
+      where: {
+        id: params.ruleId,
+      },
+    });
 
     if (!removed) {
       throw notFound("Availability rule not found");
     }
 
-    store.availabilityRules.delete(params.ruleId);
+    await prisma.availabilityRule.delete({
+      where: {
+        id: params.ruleId,
+      },
+    });
+
     recordAuditEvent({
       actorUserId: request.currentUser!.id,
       action: "admin.availability_rule_deleted",
@@ -128,39 +213,31 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
   });
 
   app.get("/availability-exceptions", { preHandler: [app.requireRole("admin")] }, async (request) => {
-    const query = request.query as { practitionerId?: string };
-    const exceptions = Array.from(store.availabilityExceptions.values()).filter((exception) =>
-      query.practitionerId ? exception.practitionerId === query.practitionerId : true,
-    );
+    const query = request.query as { practitionerId?: string; from?: string; to?: string };
 
     return {
-      data: exceptions,
+      data: await listAvailabilityExceptions(query),
     };
   });
 
   app.post("/availability-exceptions", { preHandler: [app.requireRole("admin"), app.verifyCsrf] }, async (request, reply) => {
     const payload = availabilityExceptionSchema.parse(request.body);
-    const practitioner = store.practitioners.get(payload.practitionerId);
-
-    if (!practitioner) {
-      throw notFound("Practitioner not found");
-    }
+    await getPractitioner(payload.practitionerId);
 
     if (new Date(payload.startsAt) >= new Date(payload.endsAt)) {
       throw badRequest("Invalid availability exception range");
     }
 
-    const exception: AvailabilityExceptionRecord = {
-      id: randomUUID(),
-      practitionerId: payload.practitionerId,
-      exceptionType: payload.exceptionType,
-      startsAt: new Date(payload.startsAt),
-      endsAt: new Date(payload.endsAt),
-      reason: payload.reason ?? null,
-      createdAt: new Date(),
-    };
+    const exception = await prisma.availabilityException.create({
+      data: {
+        practitionerId: payload.practitionerId,
+        exceptionType: payload.exceptionType,
+        startsAt: new Date(payload.startsAt),
+        endsAt: new Date(payload.endsAt),
+        reason: payload.reason ?? null,
+      },
+    });
 
-    store.availabilityExceptions.set(exception.id, exception);
     recordAuditEvent({
       actorUserId: request.currentUser!.id,
       action: "admin.availability_exception_created",
@@ -171,23 +248,75 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
     reply.code(201);
 
     return {
-      data: exception,
+      data: {
+        id: exception.id,
+        practitionerId: exception.practitionerId,
+        exceptionType: exception.exceptionType,
+        startsAt: exception.startsAt.toISOString(),
+        endsAt: exception.endsAt.toISOString(),
+        reason: exception.reason,
+        createdAt: exception.createdAt.toISOString(),
+      },
     };
   });
 
   app.patch("/availability-exceptions/:exceptionId", { preHandler: [app.requireRole("admin"), app.verifyCsrf] }, async (request) => {
     const params = request.params as { exceptionId: string };
     const payload = availabilityExceptionSchema.partial().parse(request.body);
-    const exception = store.availabilityExceptions.get(params.exceptionId);
+    const existingException = await prisma.availabilityException.findUnique({
+      where: {
+        id: params.exceptionId,
+      },
+    });
 
-    if (!exception) {
+    if (!existingException) {
       throw notFound("Availability exception not found");
     }
 
-    Object.assign(exception, {
-      ...payload,
-      startsAt: payload.startsAt ? new Date(payload.startsAt) : exception.startsAt,
-      endsAt: payload.endsAt ? new Date(payload.endsAt) : exception.endsAt,
+    if (payload.practitionerId) {
+      await getPractitioner(payload.practitionerId);
+    }
+
+    const nextStartsAt = payload.startsAt ? new Date(payload.startsAt) : existingException.startsAt;
+    const nextEndsAt = payload.endsAt ? new Date(payload.endsAt) : existingException.endsAt;
+
+    if (nextStartsAt >= nextEndsAt) {
+      throw badRequest("Invalid availability exception range");
+    }
+
+    const exceptionUpdateData: {
+      practitionerId?: string;
+      exceptionType?: "unavailable" | "extraAvailability";
+      startsAt?: Date;
+      endsAt?: Date;
+      reason?: string | null;
+    } = {};
+
+    if (payload.practitionerId !== undefined) {
+      exceptionUpdateData.practitionerId = payload.practitionerId;
+    }
+
+    if (payload.exceptionType !== undefined) {
+      exceptionUpdateData.exceptionType = payload.exceptionType;
+    }
+
+    if (payload.startsAt !== undefined) {
+      exceptionUpdateData.startsAt = new Date(payload.startsAt);
+    }
+
+    if (payload.endsAt !== undefined) {
+      exceptionUpdateData.endsAt = new Date(payload.endsAt);
+    }
+
+    if (payload.reason !== undefined) {
+      exceptionUpdateData.reason = payload.reason;
+    }
+
+    const exception = await prisma.availabilityException.update({
+      where: {
+        id: params.exceptionId,
+      },
+      data: exceptionUpdateData,
     });
 
     recordAuditEvent({
@@ -198,19 +327,36 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
     });
 
     return {
-      data: exception,
+      data: {
+        id: exception.id,
+        practitionerId: exception.practitionerId,
+        exceptionType: exception.exceptionType,
+        startsAt: exception.startsAt.toISOString(),
+        endsAt: exception.endsAt.toISOString(),
+        reason: exception.reason,
+        createdAt: exception.createdAt.toISOString(),
+      },
     };
   });
 
   app.delete("/availability-exceptions/:exceptionId", { preHandler: [app.requireRole("admin"), app.verifyCsrf] }, async (request, reply) => {
     const params = request.params as { exceptionId: string };
-    const removed = store.availabilityExceptions.get(params.exceptionId);
+    const removed = await prisma.availabilityException.findUnique({
+      where: {
+        id: params.exceptionId,
+      },
+    });
 
     if (!removed) {
       throw notFound("Availability exception not found");
     }
 
-    store.availabilityExceptions.delete(params.exceptionId);
+    await prisma.availabilityException.delete({
+      where: {
+        id: params.exceptionId,
+      },
+    });
+
     recordAuditEvent({
       actorUserId: request.currentUser!.id,
       action: "admin.availability_exception_deleted",
@@ -224,37 +370,66 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
 
   app.get("/bookings", { preHandler: [app.requireRole("admin")] }, async () => {
     return {
-      data: Array.from(store.bookings.values())
-        .sort((left, right) => left.startsAt.getTime() - right.startsAt.getTime())
-        .map(serializeBooking),
+      data: (await listBookingsForUser({ userId: "", role: "admin" })).map(serializeBooking),
     };
   });
 
   app.patch("/bookings/:bookingId", { preHandler: [app.requireRole("admin"), app.verifyCsrf] }, async (request) => {
     const params = request.params as { bookingId: string };
     const payload = adminUpdateBookingSchema.parse(request.body);
-    const booking = getBookingByIdOrThrow(params.bookingId);
+    const booking = await getBookingByIdOrThrow(params.bookingId);
+
+    if (payload.status === "cancelled") {
+      const cancelledBooking = await cancelBooking({
+        bookingId: booking.id,
+        actorUserId: request.currentUser!.id,
+        actorRole: request.currentUser!.role,
+        reason: payload.cancellationReason ?? undefined,
+      });
+
+      return {
+        data: serializeBooking(cancelledBooking),
+      };
+    }
+
+    const bookingUpdateData: {
+      status?: "confirmed";
+      cancelledAt?: null;
+      cancellationReason?: string | null;
+    } = {};
 
     if (payload.status !== undefined) {
-      booking.status = payload.status;
-      booking.cancelledAt = payload.status === "cancelled" ? new Date() : null;
+      bookingUpdateData.status = payload.status;
+    }
+
+    if (payload.status === "confirmed") {
+      bookingUpdateData.cancelledAt = null;
     }
 
     if (payload.cancellationReason !== undefined) {
-      booking.cancellationReason = payload.cancellationReason;
+      bookingUpdateData.cancellationReason = payload.cancellationReason;
     }
 
-    booking.updatedAt = new Date();
+    const updatedBooking = await prisma.booking.update({
+      where: {
+        id: booking.id,
+      },
+      data: bookingUpdateData,
+    });
+
+    if (updatedBooking.status === "confirmed") {
+      await provisionVideoSessionForConfirmedBooking(updatedBooking);
+    }
 
     recordAuditEvent({
       actorUserId: request.currentUser!.id,
       action: "admin.booking_updated",
       entityType: "booking",
-      entityId: booking.id,
+      entityId: updatedBooking.id,
     });
 
     return {
-      data: serializeBooking(booking),
+      data: serializeBooking(updatedBooking),
     };
   });
 };

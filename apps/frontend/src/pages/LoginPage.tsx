@@ -2,7 +2,7 @@ import { useState } from "react";
 import { z } from "zod";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useForm } from "react-hook-form";
-import { useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError } from "../lib/api";
 import { authApi } from "../features/auth/api";
@@ -121,6 +121,10 @@ export function LoginPage() {
             <button type="submit" className="button button-primary button-block" disabled={isLoggingIn}>
               {isLoggingIn ? "Signing in..." : "Sign in"}
             </button>
+
+            <Link className="button button-secondary button-block" to="/signup">
+              Create client account
+            </Link>
           </form>
         ) : (
           <form className="stack-md" onSubmit={resetForm.handleSubmit(handleReset)}>
@@ -133,6 +137,10 @@ export function LoginPage() {
             <button type="submit" className="button button-primary button-block" disabled={resetForm.formState.isSubmitting}>
               {resetForm.formState.isSubmitting ? "Sending..." : "Request password reset"}
             </button>
+
+            <Link className="button button-secondary button-block" to="/reset-password">
+              I already have a reset token
+            </Link>
           </form>
         )}
 

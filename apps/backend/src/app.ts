@@ -3,6 +3,7 @@ import Fastify from "fastify";
 import { env } from "./config/env.js";
 import { seedDevelopmentData } from "./bootstrap/seed.js";
 import { AppError } from "./shared/errors.js";
+import { prismaPlugin } from "./plugins/prisma.js";
 import { securityPlugin } from "./plugins/security.js";
 import { authPlugin } from "./plugins/auth.js";
 import { authRoutes } from "./modules/auth/routes.js";
@@ -48,6 +49,7 @@ export async function buildApp() {
     logger: loggerConfig,
   });
 
+  await app.register(prismaPlugin);
   await app.register(securityPlugin);
   await app.register(authPlugin);
   await seedDevelopmentData();

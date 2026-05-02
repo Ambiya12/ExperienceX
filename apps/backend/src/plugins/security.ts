@@ -17,7 +17,7 @@ export const securityPlugin = fp(async (app) => {
     origin: env.WEB_ORIGIN,
     credentials: true,
     methods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "X-CSRF-Token", "X-Request-Id"],
+    allowedHeaders: ["Content-Type", "X-CSRF-Token", "X-Request-Id", "Idempotency-Key"],
   });
   await app.register(helmet, {
     global: true,

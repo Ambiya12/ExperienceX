@@ -1,0 +1,250 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  client
+  admin
+}
+
+enum UserStatus {
+  active
+  suspended
+}
+
+enum BookingStatus {
+  pending
+  confirmed
+  cancelled
+  completed
+  no_show
+  rescheduled
+}
+
+enum AvailabilityExceptionType {
+  unavailable
+  extraAvailability
+}
+
+enum VideoProvider {
+  zoom
+}
+
+enum VideoSessionStatus {
+  pending
+  ready
+  cancelled
+  expired
+  failed
+}
+
+enum VideoRevocationStatus {
+  not_requested
+  pending
+  completed
+  failed
+}
+
+model User {
+  id                  String                @id @default(uuid()) @db.Uuid
+  email               String                @unique @db.Citext
+  passwordHash        String
+  role                UserRole
+  status              UserStatus            @default(active)
+  firstName           String?
+  lastName            String?
+  timezone            String
+  passwordChangedAt   DateTime?             @db.Timestamptz(6)
+  lastLoginAt         DateTime?             @db.Timestamptz(6)
+  failedLoginCount    Int                   @default(0)
+  lastFailedLoginAt   DateTime?             @db.Timestamptz(6)
+  lockedUntil         DateTime?             @db.Timestamptz(6)
+  createdAt           DateTime              @default(now()) @db.Timestamptz(6)
+  updatedAt           DateTime              @updatedAt @db.Timestamptz(6)
+  clientProfile       Client?
+  sessions            Session[]
+  passwordResetTokens PasswordResetToken[]
+  bookings            Booking[]             @relation("BookingClient")
+  bookedBookings      Booking[]             @relation("BookedByUser")
+  idempotencyKeys     IdempotencyKey[]
+  auditLogs           AuditLog[]
+
+  @@map("users")
+}
+
+model Client {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @unique @db.Uuid
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now()) @db.Timestamptz(6)
+
+  @@map("clients")
+}
+
+model Practitioner {
+  id                  String                  @id @default(uuid()) @db.Uuid
+  displayName         String
+  timezone            String
+  isAcceptingBookings Boolean                 @default(true)
+  createdAt           DateTime                @default(now()) @db.Timestamptz(6)
+  availabilityRules   AvailabilityRule[]
+  availabilityExceptions AvailabilityException[]
+  bookings            Booking[]
+
+  @@map("practitioners")
+}
+
+model Session {
+  id                   String    @id @default(uuid()) @db.Uuid
+  userId               String    @db.Uuid
+  sessionTokenHash     String    @unique
+  createdAt            DateTime  @default(now()) @db.Timestamptz(6)
+  lastSeenAt           DateTime  @default(now()) @db.Timestamptz(6)
+  expiresAt            DateTime  @db.Timestamptz(6)
+  revokedAt            DateTime? @db.Timestamptz(6)
+  ipHash               String?
+  userAgentHash        String?
+  rotatedFromSessionId String?   @db.Uuid
+  user                 User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("sessions")
+}
+
+model PasswordResetToken {
+  id                   String    @id @default(uuid()) @db.Uuid
+  userId               String    @db.Uuid
+  tokenHash            String    @unique
+  createdAt            DateTime  @default(now()) @db.Timestamptz(6)
+  expiresAt            DateTime  @db.Timestamptz(6)
+  usedAt               DateTime? @db.Timestamptz(6)
+  requestedIpHash      String?
+  requestedUserAgentHash String?
+  user                 User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+model AvailabilityRule {
+  id                 String    @id @default(uuid()) @db.Uuid
+  practitionerId     String    @db.Uuid
+  timezone           String
+  dayOfWeek          Int
+  startLocal         String
+  endLocal           String
+  effectiveFrom      DateTime  @db.Date
+  effectiveTo        DateTime? @db.Date
+  slotGranularityMins Int
+  isActive           Boolean   @default(true)
+  createdAt          DateTime  @default(now()) @db.Timestamptz(6)
+  practitioner       Practitioner @relation(fields: [practitionerId], references: [id], onDelete: Cascade)
+
+  @@index([practitionerId, dayOfWeek, effectiveFrom, effectiveTo])
+  @@map("availability_rules")
+}
+
+model AvailabilityException {
+  id              String                    @id @default(uuid()) @db.Uuid
+  practitionerId  String                    @db.Uuid
+  exceptionType   AvailabilityExceptionType
+  startsAt        DateTime                  @db.Timestamptz(6)
+  endsAt          DateTime                  @db.Timestamptz(6)
+  reason          String?
+  createdAt       DateTime                  @default(now()) @db.Timestamptz(6)
+  practitioner    Practitioner              @relation(fields: [practitionerId], references: [id], onDelete: Cascade)
+
+  @@index([practitionerId, startsAt, endsAt])
+  @@map("availability_exceptions")
+}
+
+model Booking {
+  id                 String          @id @default(uuid()) @db.Uuid
+  practitionerId     String          @db.Uuid
+  clientUserId       String          @db.Uuid
+  status             BookingStatus
+  startsAt           DateTime        @db.Timestamptz(6)
+  endsAt             DateTime        @db.Timestamptz(6)
+  timezone           String
+  reason             String?
+  bookedByUserId     String          @db.Uuid
+  cancelledAt        DateTime?       @db.Timestamptz(6)
+  cancellationReason String?
+  createdAt          DateTime        @default(now()) @db.Timestamptz(6)
+  updatedAt          DateTime        @updatedAt @db.Timestamptz(6)
+  practitioner       Practitioner    @relation(fields: [practitionerId], references: [id], onDelete: Cascade)
+  clientUser         User            @relation("BookingClient", fields: [clientUserId], references: [id], onDelete: Cascade)
+  bookedByUser       User            @relation("BookedByUser", fields: [bookedByUserId], references: [id], onDelete: Restrict)
+  videoSession       VideoSession?
+  bookingEvents      BookingEvent[]
+
+  @@index([practitionerId, startsAt])
+  @@index([clientUserId, startsAt])
+  @@map("bookings")
+}
+
+model BookingEvent {
+  id          String   @id @default(uuid()) @db.Uuid
+  bookingId   String   @db.Uuid
+  eventType   String
+  actorUserId String?  @db.Uuid
+  payload     Json?
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+  booking     Booking  @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId, createdAt])
+  @@map("booking_events")
+}
+
+model VideoSession {
+  id               String                @id @default(uuid()) @db.Uuid
+  bookingId        String                @unique @db.Uuid
+  provider         VideoProvider
+  providerMeetingId String               @unique
+  hostJoinUrl      String?
+  participantJoinUrl String?
+  status           VideoSessionStatus
+  expiresAt        DateTime?             @db.Timestamptz(6)
+  revokedAt        DateTime?             @db.Timestamptz(6)
+  revocationStatus VideoRevocationStatus @default(not_requested)
+  lastError        String?
+  createdAt        DateTime              @default(now()) @db.Timestamptz(6)
+  updatedAt        DateTime              @updatedAt @db.Timestamptz(6)
+  booking          Booking               @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@map("video_sessions")
+}
+
+model AuditLog {
+  id         BigInt    @id @default(autoincrement())
+  actorUserId String?  @db.Uuid
+  actorUser   User?    @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  action     String
+  entityType String
+  entityId   String?   @db.Uuid
+  metadata   Json
+  occurredAt DateTime  @default(now()) @db.Timestamptz(6)
+
+  @@index([actorUserId, occurredAt])
+  @@index([entityType, entityId, occurredAt])
+  @@map("audit_logs")
+}
+
+model IdempotencyKey {
+  id          String   @id @default(uuid()) @db.Uuid
+  actorUserId String   @db.Uuid
+  actorUser   User     @relation(fields: [actorUserId], references: [id], onDelete: Cascade)
+  scope       String
+  key         String
+  requestHash String
+  responseData Json?
+  createdAt   DateTime @default(now()) @db.Timestamptz(6)
+
+  @@unique([actorUserId, scope, key])
+  @@map("idempotency_keys")
+}

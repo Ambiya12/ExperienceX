@@ -12,7 +12,7 @@ const practitionerSlotsQuerySchema = z.object({
 export const availabilityRoutes: FastifyPluginAsync = async (app) => {
   app.get("/practitioners", async () => {
     return {
-      data: listPractitioners().map(serializePractitioner),
+      data: (await listPractitioners()).map(serializePractitioner),
     };
   });
 
@@ -21,7 +21,7 @@ export const availabilityRoutes: FastifyPluginAsync = async (app) => {
     const query = practitionerSlotsQuerySchema.parse(request.query);
 
     return {
-      data: listBookingSlots({
+      data: await listBookingSlots({
         practitionerId: params.practitionerId,
         from: query.from,
         to: query.to,
@@ -33,7 +33,7 @@ export const availabilityRoutes: FastifyPluginAsync = async (app) => {
     const query = request.query as { practitionerId?: string };
 
     return {
-      data: listAvailabilityRules(query.practitionerId),
+      data: await listAvailabilityRules(query.practitionerId),
     };
   });
 
@@ -41,7 +41,7 @@ export const availabilityRoutes: FastifyPluginAsync = async (app) => {
     const query = request.query as { practitionerId?: string; from?: string; to?: string };
 
     return {
-      data: listAvailabilityExceptions(query),
+      data: await listAvailabilityExceptions(query),
     };
   });
 };

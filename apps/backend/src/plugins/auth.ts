@@ -29,7 +29,7 @@ export const authPlugin = fp(async (app) => {
       throw unauthorized();
     }
 
-    const context = getSessionContext(sessionToken);
+    const context = await getSessionContext(sessionToken);
 
     if (!context) {
       reply.clearCookie(env.SESSION_COOKIE_NAME, { path: "/" });

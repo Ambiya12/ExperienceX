@@ -12,3 +12,11 @@ export interface SessionUser {
 export interface SessionResponse {
   user: SessionUser;
 }
+
+export interface SignupPayload {
+  email: string;
+  password: string;
+  firstName?: string;
+  lastName?: string;
+  timezone?: string;
+}

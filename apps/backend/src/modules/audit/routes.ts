@@ -17,7 +17,7 @@ export const auditRoutes: FastifyPluginAsync = async (app) => {
       };
 
       return {
-        data: listAuditEvents(query).map(serializeAuditLog),
+        data: (await listAuditEvents(query)).map(serializeAuditLog),
       };
     },
   );

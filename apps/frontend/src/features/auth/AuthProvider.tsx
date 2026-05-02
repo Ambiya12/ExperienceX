@@ -5,16 +5,20 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError } from "../../lib/api";
 import { queryKeys } from "../../lib/queryKeys";
 import { authApi, type LoginPayload } from "./api";
-import type { SessionResponse } from "./types";
+import type { SessionResponse, SignupPayload } from "./types";
 
 interface AuthContextValue {
   session: SessionResponse | null;
   csrfToken: string | null;
   isBootstrapping: boolean;
+  authError: ApiError | null;
   isLoggingIn: boolean;
+  isSigningUp: boolean;
   isLoggingOut: boolean;
   login: (payload: LoginPayload) => Promise<SessionResponse>;
+  signup: (payload: SignupPayload) => Promise<SessionResponse>;
   logout: () => Promise<void>;
+  logoutAll: () => Promise<void>;
   refreshSession: () => Promise<SessionResponse | null>;
 }
 
@@ -40,8 +44,29 @@ export function AuthProvider({ children }: PropsWithChildren) {
   const loginMutation = useMutation({
     mutationFn: async (payload: LoginPayload) => {
       const session = await authApi.login(payload);
-      const csrf = await authApi.getCsrf();
-      setCsrfToken(csrf.csrfToken);
+      try {
+        const csrf = await authApi.getCsrf();
+        setCsrfToken(csrf.csrfToken);
+      } catch {
+        // Login already established the session cookie. Avoid treating a CSRF refresh hiccup as a failed login.
+      }
+      return { user: session.user } satisfies SessionResponse;
+    },
+    onSuccess: async (session) => {
+      queryClient.setQueryData(queryKeys.session, session);
+      await queryClient.invalidateQueries({ queryKey: queryKeys.session });
+    },
+  });
+
+  const signupMutation = useMutation({
+    mutationFn: async (payload: SignupPayload) => {
+      const session = await authApi.signup(payload);
+      try {
+        const csrf = await authApi.getCsrf();
+        setCsrfToken(csrf.csrfToken);
+      } catch {
+        // Signup already established the session cookie. Avoid masking success on a follow-up CSRF request failure.
+      }
       return { user: session.user } satisfies SessionResponse;
     },
     onSuccess: async (session) => {
@@ -67,6 +92,23 @@ export function AuthProvider({ children }: PropsWithChildren) {
     },
   });
 
+  const logoutAllMutation = useMutation({
+    mutationFn: async () => {
+      await authApi.logoutAll(csrfToken);
+      setCsrfToken(null);
+    },
+    onSettled: async () => {
+      queryClient.setQueryData(queryKeys.session, null);
+      queryClient.removeQueries({ queryKey: queryKeys.session });
+      try {
+        const csrf = await authApi.getCsrf();
+        setCsrfToken(csrf.csrfToken);
+      } catch {
+        setCsrfToken(null);
+      }
+    },
+  });
+
   const value = useMemo<AuthContextValue>(
     () => ({
       session:
@@ -75,11 +117,20 @@ export function AuthProvider({ children }: PropsWithChildren) {
           : sessionQuery.data ?? null,
       csrfToken,
       isBootstrapping: sessionQuery.isLoading,
+      authError:
+        sessionQuery.error instanceof ApiError && sessionQuery.error.status !== 401
+          ? sessionQuery.error
+          : null,
       isLoggingIn: loginMutation.isPending,
-      isLoggingOut: logoutMutation.isPending,
+      isSigningUp: signupMutation.isPending,
+      isLoggingOut: logoutMutation.isPending || logoutAllMutation.isPending,
       login: async (payload) => loginMutation.mutateAsync(payload),
+      signup: async (payload) => signupMutation.mutateAsync(payload),
       logout: async () => {
         await logoutMutation.mutateAsync();
+      },
+      logoutAll: async () => {
+        await logoutAllMutation.mutateAsync();
       },
       refreshSession: async () => {
         try {
@@ -93,7 +144,7 @@ export function AuthProvider({ children }: PropsWithChildren) {
         }
       },
     }),
-    [csrfToken, loginMutation, logoutMutation, queryClient, sessionQuery.data, sessionQuery.error, sessionQuery.isLoading],
+    [csrfToken, loginMutation, logoutAllMutation, logoutMutation, queryClient, sessionQuery.data, sessionQuery.error, sessionQuery.isLoading, signupMutation],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

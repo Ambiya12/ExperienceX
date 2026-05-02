@@ -15,7 +15,7 @@ export function RequireRole({ role }: RequireRoleProps) {
   }
 
   if (session.user.role !== role) {
-    return <Navigate to="/app" replace />;
+    return <Navigate to="/forbidden" replace />;
   }
 
   return <Outlet />;
